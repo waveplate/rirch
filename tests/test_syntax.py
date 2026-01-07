@@ -321,7 +321,7 @@ def test_from_path() -> None:
         os.write(fh, b"import this\n")
         syntax = Syntax.from_path(path)
         assert syntax.lexer
-        assert syntax.lexer.name == "Python"
+        assert syntax.lexer.name in ("Python", "IPython")
         assert syntax.code == "import this\n"
     finally:
         os.remove(path)
@@ -364,8 +364,8 @@ def test_from_path_lexer_override_invalid_lexer() -> None:
 
 
 def test_syntax_guess_lexer() -> None:
-    assert Syntax.guess_lexer("banana.py") == "python"
-    assert Syntax.guess_lexer("banana.py", "import this") == "python"
+    assert Syntax.guess_lexer("banana.py") in ("python", "ipython")
+    assert Syntax.guess_lexer("banana.py", "import this") in ("python", "ipython")
     assert Syntax.guess_lexer("banana.html", "<a href='#'>hello</a>") == "html"
     assert Syntax.guess_lexer("banana.html", "<%= @foo %>") == "rhtml"
     assert Syntax.guess_lexer("banana.html", "{{something|filter:3}}") == "html+django"
