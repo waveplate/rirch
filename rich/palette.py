@@ -9,10 +9,16 @@ if TYPE_CHECKING:
 
 
 class Palette:
-    """A palette of available colors."""
+    """A palette of available colors.
 
-    def __init__(self, colors: Sequence[Tuple[int, int, int]]):
+    Args:
+        colors (Sequence[Tuple[int, int, int]]): RGB triples in 0-255.
+        name (str, optional): Optional palette name (for selection/logging).
+    """
+
+    def __init__(self, colors: Sequence[Tuple[int, int, int]], name: str = ""):
         self._colors = colors
+        self.name = name
 
     def __getitem__(self, number: int) -> ColorTriplet:
         return ColorTriplet(*self._colors[number])

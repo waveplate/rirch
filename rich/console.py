@@ -626,7 +626,7 @@ class Console:
         self,
         *,
         color_system: Optional[
-            Literal["auto", "standard", "256", "truecolor", "windows"]
+            Literal["auto", "standard", "256", "truecolor", "windows", "irc"]
         ] = "auto",
         force_terminal: Optional[bool] = None,
         force_jupyter: Optional[bool] = None,
@@ -652,6 +652,7 @@ class Console:
         highlighter: Optional["HighlighterType"] = ReprHighlighter(),
         legacy_windows: Optional[bool] = None,
         safe_box: bool = True,
+        irc: bool = False,
         get_datetime: Optional[Callable[[], datetime]] = None,
         get_time: Optional[Callable[[], float]] = None,
         _environ: Optional[Mapping[str, str]] = None,
@@ -660,6 +661,7 @@ class Console:
         if _environ is not None:
             self._environ = _environ
 
+        self.irc = irc
         self.is_jupyter = _is_jupyter() if force_jupyter is None else force_jupyter
         if self.is_jupyter:
             if width is None:
@@ -714,6 +716,9 @@ class Console:
             self._color_system = None
         elif color_system == "auto":
             self._color_system = self._detect_color_system()
+        elif color_system == "irc":
+            self._color_system = None
+            self.irc = True
         else:
             self._color_system = COLOR_SYSTEMS[color_system]
 
@@ -2048,6 +2053,17 @@ class Console:
                     self._record_buffer.extend(self._buffer[:])
 
             if self._buffer_index == 0:
+                if self.irc:
+                    text = self._render_buffer_irc(self._buffer[:])
+                    try:
+                        self.file.write(text)
+                    except UnicodeEncodeError as error:
+                        error.reason = f"{error.reason}\n*** You may need to add PYTHONIOENCODING=utf-8 to your environment ***"
+                        raise
+                    self.file.flush()
+                    del self._buffer[:]
+                    return
+
                 if self.is_jupyter:  # pragma: no cover
                     from .jupyter import display
 
@@ -2136,6 +2152,25 @@ class Console:
         rendered = "".join(output)
         return rendered
 
+    def _render_buffer_irc(self, buffer: Iterable[Segment]) -> str:
+        """Render buffered output directly to IRC formatted text using the active theme palette.
+
+        This bypasses ANSI entirely and maps segment styles to IRC color codes.
+        """
+        output: List[str] = []
+        append = output.append
+        theme = DEFAULT_TERMINAL_THEME
+
+        for text, style, control in buffer:
+            if control:
+                # Ignore terminal controls for IRC export
+                continue
+            if style:
+                append(style.render_irc(text, theme=theme))
+            else:
+                append(text)
+        return "".join(output)
+
     def input(
         self,
         prompt: TextType = "",
@@ -2202,6 +2237,27 @@ class Console:
                 del self._record_buffer[:]
         return text
 
+    def export_irc(self, *, clear: bool = True) -> str:
+        """Generate IRC formatted text from console contents (requires record=True).
+
+        Returns IRC color-coded text using an IRC palette if configured.
+        """
+        assert (
+            self.record
+        ), "To export console contents set record=True in the constructor or instance"
+
+        with self._record_buffer_lock:
+            text = self._render_buffer_irc(self._record_buffer)
+            if clear:
+                del self._record_buffer[:]
+        return text
+
+    def save_irc(self, path: str, *, clear: bool = True) -> None:
+        """Save IRC formatted text to a file (requires record=True)."""
+        text = self.export_irc(clear=clear)
+        with open(path, "w", encoding="utf-8") as write_file:
+            write_file.write(text)
+
     def save_text(self, path: str, *, clear: bool = True, styles: bool = False) -> None:
         """Generate text from console and save to a given location (requires record=True argument in constructor).
 
@@ -2215,6 +2271,73 @@ class Console:
         text = self.export_text(clear=clear, styles=styles)
         with open(path, "w", encoding="utf-8") as write_file:
             write_file.write(text)
+
+    def render_irc(
+        self,
+        *objects: Any,
+        sep: str = " ",
+        end: str = "\n",
+        justify: Optional[JustifyMethod] = None,
+        overflow: Optional[OverflowMethod] = None,
+        no_wrap: Optional[bool] = None,
+        emoji: Optional[bool] = None,
+        markup: Optional[bool] = None,
+        highlight: Optional[bool] = None,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        crop: bool = True,
+        soft_wrap: Optional[bool] = None,
+    ) -> str:
+        """Render objects as IRC-formatted text without writing to the console.
+
+        Mirrors the behavior of ``print()`` for layout/wrapping, but returns an IRC string.
+        """
+        if not objects:
+            objects = (NewLine(),)
+
+        if soft_wrap is None:
+            soft_wrap = self.soft_wrap
+        if soft_wrap:
+            if no_wrap is None:
+                no_wrap = True
+            if overflow is None:
+                overflow = "ignore"
+            crop = False
+
+        renderables = self._collect_renderables(
+            objects,
+            sep,
+            end,
+            justify=justify,
+            emoji=emoji,
+            markup=markup,
+            highlight=highlight,
+        )
+        for hook in self._render_hooks[:]:
+            renderables = hook.process_renderables(renderables)
+
+        render_options = self.options.update(
+            justify=justify,
+            overflow=overflow,
+            width=min(width, self.width) if width is not None else NO_CHANGE,
+            height=height,
+            no_wrap=no_wrap,
+            markup=markup,
+            highlight=highlight,
+        )
+
+        new_segments: List[Segment] = []
+        extend = new_segments.extend
+        render = self.render
+        for renderable in renderables:
+            extend(render(renderable, render_options))
+
+        # Perform the same line split/crop as print, but keep it local
+        flat_segments: List[Segment] = []
+        for line in Segment.split_and_crop_lines(new_segments, self.width, pad=False):
+            flat_segments.extend(line)
+
+        return self._render_buffer_irc(flat_segments)
 
     def export_html(
         self,

@@ -16,6 +16,18 @@ re_ansi = re.compile(
     re.VERBOSE,
 )
 
+re_irc = re.compile(
+    r"""
+(?P<bold>\x02)|
+(?P<italic>\x1D)|
+(?P<underline>\x1F)|
+(?P<reverse>\x16)|
+(?P<reset>\x0F)|
+(?P<color>\x03(?P<fg>\d{1,2})?(?:,(?P<bg>\d{1,2}))?)
+""",
+    re.VERBOSE,
+)
+
 
 class _AnsiToken(NamedTuple):
     """Result of ansi tokenized string."""
@@ -23,6 +35,20 @@ class _AnsiToken(NamedTuple):
     plain: str = ""
     sgr: Optional[str] = ""
     osc: Optional[str] = ""
+
+
+class _IrcToken(NamedTuple):
+    """Result of IRC tokenized string."""
+
+    plain: str = ""
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
+    reverse: bool = False
+    reset: bool = False
+    color: bool = False
+    fg: Optional[int] = None
+    bg: Optional[int] = None
 
 
 def _ansi_tokenize(ansi_text: str) -> Iterable[_AnsiToken]:
@@ -54,6 +80,43 @@ def _ansi_tokenize(ansi_text: str) -> Iterable[_AnsiToken]:
         position = end
     if position < len(ansi_text):
         yield _AnsiToken(ansi_text[position:])
+
+
+def _irc_tokenize(irc_text: str) -> Iterable[_IrcToken]:
+    """Tokenize a string in to plain text and IRC codes.
+
+    Args:
+        irc_text (str): A String containing IRC codes.
+
+    Yields:
+        IrcToken: A named tuple describing the token.
+    """
+    position = 0
+    for match in re_irc.finditer(irc_text):
+        start, end = match.span(0)
+        if start > position:
+            yield _IrcToken(plain=irc_text[position:start])
+
+        groups = match.groupdict()
+        if groups["bold"]:
+            yield _IrcToken(bold=True)
+        elif groups["italic"]:
+            yield _IrcToken(italic=True)
+        elif groups["underline"]:
+            yield _IrcToken(underline=True)
+        elif groups["reverse"]:
+            yield _IrcToken(reverse=True)
+        elif groups["reset"]:
+            yield _IrcToken(reset=True)
+        elif groups["color"]:
+            fg = int(groups["fg"]) if groups["fg"] else None
+            bg = int(groups["bg"]) if groups["bg"] else None
+            yield _IrcToken(color=True, fg=fg, bg=bg)
+
+        position = end
+
+    if position < len(irc_text):
+        yield _IrcToken(plain=irc_text[position:])
 
 
 SGR_STYLE_MAP = {
@@ -207,6 +270,75 @@ class AnsiDecoder:
                                         next(iter_codes),
                                     ),
                                 )
+
+        return text
+
+
+class IrcDecoder:
+    """Translate IRC color codes in to styled Text."""
+
+    def __init__(self) -> None:
+        self.style = Style.null()
+
+    def decode(self, irc_text: str) -> Iterable[Text]:
+        """Decode IRC codes in an iterable of lines.
+
+        Args:
+            irc_text (str): A String containing IRC codes.
+
+        Yields:
+            Text: Marked up Text.
+        """
+        for line in irc_text.splitlines():
+            yield self.decode_line(line)
+
+    def decode_line(self, line: str) -> Text:
+        """Decode a line containing IRC codes.
+
+        Args:
+            line (str): A line of terminal output.
+
+        Returns:
+            Text: A Text instance marked up according to IRC codes.
+        """
+        _Style = Style
+        _Color = Color
+        text = Text()
+        append = text.append
+
+        for token in _irc_tokenize(line):
+            if token.plain:
+                append(token.plain, self.style or None)
+            elif token.bold:
+                self.style += _Style(bold=not self.style.bold)
+            elif token.italic:
+                self.style += _Style(italic=not self.style.italic)
+            elif token.underline:
+                self.style += _Style(underline=not self.style.underline)
+            elif token.reverse:
+                self.style += _Style(reverse=not self.style.reverse)
+            elif token.reset:
+                self.style = _Style.null()
+            elif token.color:
+                fg = None
+                bg = None
+                if token.fg is not None:
+                    # Map IRC color index to RGB using IRC99_PALETTE
+                    from ._palettes import IRC99_PALETTE
+
+                    if token.fg < len(IRC99_PALETTE._colors):
+                        fg = _Color.from_rgb(*IRC99_PALETTE._colors[token.fg])
+                if token.bg is not None:
+                    from ._palettes import IRC99_PALETTE
+
+                    if token.bg < len(IRC99_PALETTE._colors):
+                        bg = _Color.from_rgb(*IRC99_PALETTE._colors[token.bg])
+
+                if fg is None and bg is None and token.fg is None:
+                    # \x03 without arguments resets colors but not attributes
+                    self.style = self.style.without_color()
+                else:
+                    self.style = self.style + _Style.from_color(fg, bg)
 
         return text
 

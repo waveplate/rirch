@@ -5,9 +5,11 @@ from random import randint
 from typing import Any, Dict, Iterable, List, Optional, Type, Union, cast
 
 from . import errors
-from .color import Color, ColorParseError, ColorSystem, blend_rgb
+from .color import Color, ColorParseError, ColorSystem, ColorType, blend_rgb
 from .repr import Result, rich_repr
 from .terminal_theme import DEFAULT_TERMINAL_THEME, TerminalTheme
+from ._palettes import IRC99_PALETTE, STANDARD_PALETTE, EIGHT_BIT_PALETTE, WINDOWS_PALETTE
+from colorsys import rgb_to_hls
 
 # Style instances and style definitions are often interchangeable
 StyleType = Union[str, "Style"]
@@ -716,6 +718,119 @@ class Style:
                 f"\x1b]8;id={self._link_id};{self._link}\x1b\\{rendered}\x1b]8;;\x1b\\"
             )
         return rendered
+
+    # Minimal IRC text renderer (direct from Style)
+    def render_irc(self, text: str = "", *, theme: Optional[TerminalTheme] = None) -> str:
+        """Render text with IRC color codes using the active IRC palette.
+
+        Notes:
+            - Focuses on foreground/background colors only, no ANSI attributes.
+            - Chooses nearest IRC color index via palette matching.
+        """
+        if not text:
+            return text
+        theme = theme or DEFAULT_TERMINAL_THEME
+
+        # Pick a palette; if the theme’s palette name startswith 'IRC', use it; otherwise default to IRC99
+        palette = getattr(theme, "ansi_colors", None)
+        if not getattr(palette, "name", "").upper().startswith("IRC"):
+            palette = IRC99_PALETTE
+
+        # Resolve style colors to RGB triplets using canonical palettes (not the theme),
+        # then map to IRC index. Prefer chromatic matches: if the source has chroma,
+        # never match to a grayscale IRC colour.
+        fg_code = None
+        bg_code = None
+        
+        # Match behavior of ansi2irc: bucket by near-grayscale using a tolerance on channel spread.
+        TOL = 12  # channel spread tolerance to consider near-grayscale
+
+        def is_near_gray_tuple(t: "ColorTriplet") -> bool:
+            r, g, b = t
+            return max(r, g, b) - min(r, g, b) <= TOL
+
+        # Precompute which IRC palette entries are near-grayscale
+        palette_is_gray = [
+            (max(r, g, b) - min(r, g, b) <= TOL) for (r, g, b) in palette._colors  # type: ignore[attr-defined]
+        ]
+
+        def nearest_index(src: "ColorTriplet", *, allow_gray: bool) -> int:
+            sr, sg, sb = src
+            best_i = -1
+            best_d = 1 << 62
+            colors = palette._colors  # type: ignore[attr-defined]
+            for i, (pr, pg, pb) in enumerate(colors):
+                if not allow_gray and palette_is_gray[i]:
+                    continue
+                dr = sr - pr
+                dg = sg - pg
+                db = sb - pb
+                d = dr * dr + dg * dg + db * db
+                if d < best_d:
+                    best_d = d
+                    best_i = i
+                    if d == 0:
+                        return best_i
+            if best_i != -1:
+                return best_i
+            # Fallback to general nearest
+            return palette.match((sr, sg, sb))
+        if self._color is not None:
+            c = self._color
+            if c.type == ColorType.TRUECOLOR:
+                triplet = c.triplet
+            elif c.type == ColorType.EIGHT_BIT:
+                triplet = EIGHT_BIT_PALETTE[c.number]  # type: ignore[index]
+            elif c.type == ColorType.STANDARD:
+                triplet = STANDARD_PALETTE[c.number]  # type: ignore[index]
+            elif c.type == ColorType.WINDOWS:
+                triplet = WINDOWS_PALETTE[c.number]  # type: ignore[index]
+            else:  # DEFAULT
+                tc = (theme.foreground_color if theme else DEFAULT_TERMINAL_THEME.foreground_color)
+                triplet = tc
+            if is_near_gray_tuple(triplet):
+                # Source near-gray: restrict to gray IRC colours
+                fg_code = nearest_index(triplet, allow_gray=True)
+            else:
+                # Source chromatic: restrict to non-gray IRC colours
+                fg_code = nearest_index(triplet, allow_gray=False)
+        if self._bgcolor is not None:
+            c = self._bgcolor
+            if c.type == ColorType.TRUECOLOR:
+                triplet = c.triplet
+            elif c.type == ColorType.EIGHT_BIT:
+                triplet = EIGHT_BIT_PALETTE[c.number]  # type: ignore[index]
+            elif c.type == ColorType.STANDARD:
+                triplet = STANDARD_PALETTE[c.number]  # type: ignore[index]
+            elif c.type == ColorType.WINDOWS:
+                triplet = WINDOWS_PALETTE[c.number]  # type: ignore[index]
+            else:  # DEFAULT
+                tc = (theme.background_color if theme else DEFAULT_TERMINAL_THEME.background_color)
+                triplet = tc
+            if is_near_gray_tuple(triplet):
+                bg_code = nearest_index(triplet, allow_gray=True)
+            else:
+                bg_code = nearest_index(triplet, allow_gray=False)
+
+        prefix = ""
+        if fg_code is not None or bg_code is not None:
+            if fg_code is not None and bg_code is not None:
+                prefix += f"\x03{fg_code:02d},{bg_code:02d}"
+            elif fg_code is not None:
+                prefix += f"\x03{fg_code:02d}"
+            else:
+                prefix += f"\x0301,{bg_code:02d}"
+
+        if self.bold:
+            prefix += "\x02"
+        if self.italic:
+            prefix += "\x1D"
+        if self.underline:
+            prefix += "\x1F"
+
+        if prefix:
+            return f"{prefix}{text}\x0F"
+        return text
 
     def test(self, text: Optional[str] = None) -> None:
         """Write text with style directly to terminal.
