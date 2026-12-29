@@ -31,9 +31,6 @@ python = ">=3.8.0"
 pygments = "^2.13.0"
 ipywidgets = { version = ">=7.5.1,<9", optional = true }
 markdown-it-py = ">=2.2.0"
-html5lib = ">=1.1"
-tinycss2 = ">=1.2.0"
-cssselect2 = ">=0.7.0"
 pyfiglet = ">=1.0"
 img2irc = { version = ">=2.0.0a0", python = ">=3.10", optional = true }
 cairosvg = { version = ">=2.7", python = ">=3.9", optional = true }
